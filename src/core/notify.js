@@ -1,6 +1,7 @@
 const { env, tools } = require("./notify-http");
 const channels = require("./notify-channels");
 const { qinglongNotify } = require("./notify-qinglong");
+const { formatBeijingTime } = require("./clock");
 
 const NOTIFY_TITLE = "小黑盒每日任务";
 const DIVIDER = "━━━━━━━━━━━━━━━━━━━━━━";
@@ -58,11 +59,10 @@ function toPlainText(report) {
 
 async function sendNotifyAll(title, report) {
   const mdText = toMarkdown(report);
-  const plainText = toPlainText(report);
   const results = [];
   for (const [name, channel, mode] of CHANNELS) {
     try {
-      results.push(Boolean(await channel(title, mode === "md" ? mdText : plainText)));
+      results.push(Boolean(await channel(title, mode === "md" ? mdText : report)));
     } catch (error) {
       tools.log(`📢 ${name}异常: ${String(error?.message || error).slice(0, 120)}`);
       results.push(false);
@@ -86,14 +86,6 @@ function md(text) {
   return String(text ?? "")
     .replace(/([\\`*_{}\[\]()#+\-.!|>:])/g, "\\$1")
     .replace(/\//g, "\\/");
-}
-
-function formatBeijingTime(input = Date.now()) {
-  const millis = input instanceof Date ? input.getTime() : Number(input) || Date.now();
-  const date = new Date(millis + 8 * 60 * 60 * 1000);
-  const pad = (value) => String(value).padStart(2, "0");
-  return `${date.getUTCFullYear()}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())} ` +
-    `${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}:${pad(date.getUTCSeconds())}`;
 }
 
 function classifyTask(task) {
@@ -151,10 +143,6 @@ function buildHeyboxReport(summaries = [], options = {}) {
 }
 
 module.exports = {
-  NOTIFY_TITLE,
-  ENV_KEYS,
-  md,
-  formatBeijingTime,
   buildHeyboxReport,
   toMarkdown,
   toPlainText,

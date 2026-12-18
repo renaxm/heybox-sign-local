@@ -11,6 +11,7 @@ const {
   WEB_PROFILE,
 } = require("./src/heybox");
 const { validateCouponResult, couponBusinessMessage, couponResultMessage, isCouponLoginRequired, couponResponseError } = require("./src/heybox/coupon");
+const { validateCouponItem, nextCouponCursor } = require("./src/heybox/coupon-common");
 
 exports.name = "小黑盒.普通领券";
 
@@ -39,20 +40,16 @@ function isClaimableCoupon(item) {
   return !item.is_get && !item.is_limit && item.state === 0;
 }
 
-function validateCouponItem(item, payload) {
-  if (!item || typeof item !== "object" || Array.isArray(item) ||
-      !Number.isSafeInteger(item.id) || item.id <= 0 ||
-      !Number.isSafeInteger(item.state) ||
-      typeof item.is_get !== "boolean" || typeof item.is_limit !== "boolean") {
-    throw couponResponseError(PATH_DETAIL, "券列表包含无效券条目", payload);
-  }
-}
-
-function nextCouponCursor(result, payload) {
-  if (!Number.isSafeInteger(result.lastval) || result.lastval <= 0) {
-    throw couponResponseError(PATH_DETAIL, "券列表返回无效分页游标", payload);
-  }
-  return String(result.lastval);
+function detailQuery(lastval = "0") {
+  return {
+    primary_id: "",
+    sub_id: "",
+    cate: "game",
+    app_version: CONFIG.appVersion,
+    limit: String(CONFIG.pageLimit),
+    lastval,
+    need_is_get: "0",
+  };
 }
 
 async function loadTargets(client) {
@@ -65,15 +62,7 @@ async function loadTargets(client) {
     if (cursors.has(lastval)) throw new Error(`${PATH_DETAIL}: 券列表分页游标重复`);
     cursors.add(lastval);
     const payload = await client.getJson(PATH_DETAIL, {
-      query: {
-        primary_id: "",
-        sub_id: "",
-        cate: "game",
-        app_version: CONFIG.appVersion,
-        limit: String(CONFIG.pageLimit),
-        lastval,
-        need_is_get: "0",
-      },
+      query: detailQuery(lastval),
       retries: 1,
     });
     const result = validateCouponDetail(payload, page === 1);
@@ -120,15 +109,7 @@ async function claimCoupon(client, itemId, session) {
 
 async function refreshClaimSession(client) {
   const payload = await client.getJson(PATH_DETAIL, {
-    query: {
-      primary_id: "",
-      sub_id: "",
-      cate: "game",
-      app_version: CONFIG.appVersion,
-      limit: "20",
-      lastval: "0",
-      need_is_get: "0",
-    },
+    query: detailQuery(),
     retries: 1,
   });
   return String(validateCouponDetail(payload).session);
@@ -139,18 +120,14 @@ function isPageExpired(message) {
 }
 
 async function claimWithFreshSession(client, target) {
-  let lastPayload = null;
-  for (let attempt = 0; attempt <= CONFIG.sessionRetry; attempt += 1) {
+  for (let attempt = 0; ; attempt += 1) {
     const session = await refreshClaimSession(client);
     const payload = await claimCoupon(client, target.itemId, session);
-    const message = couponResultMessage(payload);
-    lastPayload = payload;
     if (!isPageExpired(couponBusinessMessage(payload)) || attempt >= CONFIG.sessionRetry) {
-      return { payload, message, refreshed: attempt > 0 };
+      return { payload, message: couponResultMessage(payload), refreshed: attempt > 0 };
     }
     await tools.sleep(200);
   }
-  return { payload: lastPayload, message: couponResultMessage(lastPayload), refreshed: true };
 }
 
 async function runAccount(account) {
