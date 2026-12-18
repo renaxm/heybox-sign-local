@@ -2,6 +2,7 @@
 
 > 基于 [`yowiv08/heybox_sign`](https://github.com/yowiv08/heybox_sign)：接口路径、请求参数、环境变量、脚本文件名、npm scripts 与青龙运行命令均与上游一致。
 > 本仓库相对上游的功能改动集中在三处：① 删除原 `sendNotify.js` 内部通知，改用 `HEYBOX_` 前缀的多渠道通知，并区分「新签 / 已签」、追加连签天数，日志统一纯文本、仅 Markdown 渠道在发送端做格式转换；② App 签名与数据上报加密改为本地计算，不再依赖第三方 `hkey.qcciii.com`；③ 签到状态回查由单次 800ms 改为递增轮询，避免服务端结算延迟被误报为失败。**所有接口路径、请求参数、任务 ID 与业务字段均与上游一致**。
+> 业务时间统一按北京时间（UTC+8）计算：入口固定 `TZ=Asia/Shanghai`，其余时间计算共用 `src/core/clock.js`；重复的券条目校验与分页游标规则抽为 `src/heybox/coupon-common.js`，未使用导入、不可达分支、重复校验与重复状态查询均已清理。与上游逐字节一致的支撑文件保持不变。
 
 | 脚本 | 功能 | 运行命令 |
 | --- | --- | --- |
@@ -156,3 +157,5 @@ heybox_hkey_api=https://你的兼容签名服务/hkey
 存在账号初始化失败、请求失败或可执行任务未完成时退出码为 `1`，全部执行成功时为 `0`。没有可领券或进行中的抽奖活动时正常结束。每日任务完成后按 `HEYBOX_` 前缀的推送变量发送纯文本报告（仅 Markdown 渠道在发送时做格式转换）。
 
 签到提交后服务端结算存在延迟，脚本按 `800 / 2000 / 3000 / 5000 ms` 递增轮询 `/task/sign_v3/get_sign_state` 确认到账；上游只回查一次，容易把已成功的签到误报为失败。轮询只增加同一官方接口的查询次数，不改变任何请求参数。
+
+日志时间戳、推送时间与抢券计划时间统一为北京时间（UTC+8），与容器 TZ 无关：官方 `tools.time()` 按本地时区取值，因此入口 `src/core/index.js` 固定 `process.env.TZ = "Asia/Shanghai"`；通知的 `formatBeijingTime` 与抢券的 `formatDateTime` / `parseStartTime` 共用 `src/core/clock.js` 的 `BEIJING_OFFSET_MS`。
