@@ -11,14 +11,14 @@ const {
   WEB_PROFILE,
 } = require("./src/heybox");
 const { validateCouponResult, couponBusinessMessage, couponResultMessage, isCouponLoginRequired, couponResponseError } = require("./src/heybox/coupon");
+const { validateCouponItem, nextCouponCursor } = require("./src/heybox/coupon-common");
+const { BEIJING_OFFSET_MS, DAY_MS, formatBeijingTime } = require("./src/core/clock");
 
 exports.name = "小黑盒.定时抢券";
 
 const PATH_DETAIL = "/mall/coupon/center/detail/";
 const PATH_SPECIAL = "/mall/coupon/center/detail_special/";
 const PATH_RUSH = "/mall/coupon/center/get_time_limit/";
-const BUSINESS_TIME_OFFSET_MS = 8 * 60 * 60 * 1000;
-const DAY_MS = 24 * 60 * 60 * 1000;
 
 const CONFIG = Object.freeze({
   targets: [],
@@ -37,15 +37,6 @@ const CONFIG = Object.freeze({
 
 function validateCouponSession(payload) {
   return validateCouponResult(payload, PATH_DETAIL, { requireSession: true });
-}
-
-function validateCouponItem(item, payload, path = PATH_DETAIL) {
-  if (!item || typeof item !== "object" || Array.isArray(item) ||
-      !Number.isSafeInteger(item.id) || item.id <= 0 ||
-      !Number.isSafeInteger(item.state) ||
-      typeof item.is_get !== "boolean" || typeof item.is_limit !== "boolean") {
-    throw couponResponseError(path, "券列表包含无效券条目", payload);
-  }
 }
 
 function normalizeRushTarget(item, source, payload) {
@@ -123,33 +114,25 @@ function validateFlashSalePage(payload, requireSession = true) {
   if (result.need_is_get !== undefined && result.need_is_get !== 0 && result.need_is_get !== 1) {
     throw couponResponseError(PATH_DETAIL, "券列表返回无效need_is_get", payload);
   }
+  // 校验与规范化一次完成，避免同一券条目被反复校验。
+  const targets = [];
   for (const item of [...result.items, ...result.games]) {
-    validateCouponItem(item, payload);
-    if (item.is_limit) normalizeRushTarget(item, "flash_sale", payload);
+    if (item.is_limit) targets.push(normalizeRushTarget(item, "flash_sale", payload));
+    else validateCouponItem(item, payload);
   }
-  return result;
-}
-
-function nextCouponCursor(result, payload) {
-  if (result.lastval === undefined) return "";
-  if (!Number.isSafeInteger(result.lastval) || result.lastval <= 0) {
-    throw couponResponseError(PATH_DETAIL, "券列表返回无效分页游标", payload);
-  }
-  return String(result.lastval);
+  return { result, targets };
 }
 
 async function discoverFlashSaleTargets(client, firstPayload) {
   const targets = [];
   const cursors = new Set(["0"]);
   let lastval = "0";
-  for (let page = 1; page <= CONFIG.maxPages; page += 1) {
+  for (let page = 1; ; page += 1) {
     const payload = page === 1 && firstPayload ? firstPayload : await loadFlashSalePage(client, lastval);
-    const result = validateFlashSalePage(payload, page === 1);
+    const { result, targets: pageTargets } = validateFlashSalePage(payload, page === 1);
+    targets.push(...pageTargets);
     const items = [...result.items, ...result.games];
-    for (const item of items) {
-      if (item.is_limit) targets.push(normalizeRushTarget(item, "flash_sale", payload));
-    }
-    const nextLastval = nextCouponCursor(result, payload);
+    const nextLastval = nextCouponCursor(result, payload, { allowMissing: true });
     if (result.need_is_get === 1 || !nextLastval) return uniqueTargets(targets);
     if (!items.length) throw couponResponseError(PATH_DETAIL, "空券列表仍返回分页游标", payload);
     if (cursors.has(nextLastval)) throw couponResponseError(PATH_DETAIL, "券列表分页游标重复", payload);
@@ -160,7 +143,6 @@ async function discoverFlashSaleTargets(client, firstPayload) {
     cursors.add(nextLastval);
     lastval = nextLastval;
   }
-  return uniqueTargets(targets);
 }
 
 async function discoverSpecialTargets(client) {
@@ -207,9 +189,9 @@ function parseStartTime(value, nowMs = Date.now()) {
   const hms = raw.match(/^(\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?$/);
   if (hms) {
     if (Number(hms[1]) > 23 || Number(hms[2]) > 59 || Number(hms[3] || 0) > 59) return null;
-    const now = new Date(nowMs + BUSINESS_TIME_OFFSET_MS);
+    const now = new Date(nowMs + BEIJING_OFFSET_MS);
     let targetMs = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(),
-      Number(hms[1]), Number(hms[2]), Number(hms[3] || 0), Number((hms[4] || "0").padEnd(3, "0"))) - BUSINESS_TIME_OFFSET_MS;
+      Number(hms[1]), Number(hms[2]), Number(hms[3] || 0), Number((hms[4] || "0").padEnd(3, "0"))) - BEIJING_OFFSET_MS;
     if (targetMs <= nowMs) targetMs += DAY_MS;
     return targetMs;
   }
@@ -223,7 +205,7 @@ function parseStartTime(value, nowMs = Date.now()) {
   const utcMs = Date.UTC(year, month - 1, day, hour, minute, second, millisecond);
   const check = new Date(utcMs);
   if (check.getUTCFullYear() !== year || check.getUTCMonth() !== month - 1 || check.getUTCDate() !== day) return null;
-  let offsetMs = BUSINESS_TIME_OFFSET_MS;
+  let offsetMs = BEIJING_OFFSET_MS;
   const zone = dateTime[8];
   if (zone === "Z") offsetMs = 0;
   else if (zone) {
@@ -241,9 +223,9 @@ function parseTagStartTime(tag, nowMs = Date.now()) {
   const time = text.match(/(\d{1,2}):(\d{2})(?::(\d{2}))?/);
   if (!time) return null;
   if (Number(time[1]) > 23 || Number(time[2]) > 59 || Number(time[3] || 0) > 59) return null;
-  const now = new Date(nowMs + BUSINESS_TIME_OFFSET_MS);
+  const now = new Date(nowMs + BEIJING_OFFSET_MS);
   let targetMs = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(),
-    Number(time[1]), Number(time[2]), Number(time[3] || 0), 0) - BUSINESS_TIME_OFFSET_MS;
+    Number(time[1]), Number(time[2]), Number(time[3] || 0), 0) - BEIJING_OFFSET_MS;
   if (/明日|明天/.test(text)) targetMs += DAY_MS;
   else if (/后天/.test(text)) targetMs += 2 * DAY_MS;
   else if (targetMs <= nowMs) targetMs += DAY_MS;
@@ -297,10 +279,7 @@ function buildPlanTiming(plan) {
 }
 
 function formatDateTime(inputMs) {
-  const date = new Date(inputMs + BUSINESS_TIME_OFFSET_MS);
-  const pad = (value, length = 2) => String(value).padStart(length, "0");
-  return `${date.getUTCFullYear()}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())} ` +
-    `${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}:${pad(date.getUTCSeconds())}.${pad(date.getUTCMilliseconds(), 3)}`;
+  return formatBeijingTime(inputMs, true);
 }
 
 function formatTarget(target) {
@@ -383,8 +362,9 @@ async function runAttemptWindow(account, client, targets, config) {
           failureMessage = `抢券请求未通过登录验证，停止当前账号 body=${tools.responseBody(result.payload)}`;
           continue;
         }
-        if (isSuccess(result.payload)) success.add(key);
-        if (isSuccess(result.payload) || isTerminalMessage(businessMessage)) done.add(key);
+        const succeeded = isSuccess(result.payload);
+        if (succeeded) success.add(key);
+        if (succeeded || isTerminalMessage(businessMessage)) done.add(key);
         if (!failureMessage && businessMessage.includes("页面已过期")) {
           try {
             session = await refreshSession(client);
