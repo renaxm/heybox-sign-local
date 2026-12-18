@@ -282,19 +282,24 @@ async function executeSign(client) {
   }
   const firstState = tools.toText(signResp?.result?.state);
   if (firstState === "ignore") return { ok: true, message: "今日已签到" };
-  await tools.sleep(800);
-  const finalPayload = await client.getJson(PATH_STATE);
-  const status = tools.toText(finalPayload?.status);
-  const result = finalPayload?.result || {};
-  const state = tools.toText(result.state);
-  if (status === OK_STATE && (state === OK_STATE || state === "ignore")) {
-    const parts = [];
-    if (result.sign_in_coin) parts.push(`+${result.sign_in_coin}H币`);
-    if (result.sign_in_exp) parts.push(`+${result.sign_in_exp}经验`);
-    if (result.sign_in_streak) parts.push(`连签${result.sign_in_streak}天`);
-    return { ok: true, message: parts.length ? parts.join(" ") : "签到完成" };
+  // 服务端签到结算可能超过 800ms，官方只回查一次会误报「未完成」；递增轮询确认到账。
+  let finalPayload;
+  for (const delay of [800, 2000, 3000, 5000]) {
+    await tools.sleep(delay);
+    finalPayload = await client.getJson(PATH_STATE);
+    const status = tools.toText(finalPayload?.status);
+    const result = finalPayload?.result || {};
+    const state = tools.toText(result.state);
+    if (status === OK_STATE && (state === OK_STATE || state === "ignore")) {
+      const parts = [];
+      if (result.sign_in_coin) parts.push(`+${result.sign_in_coin}H币`);
+      if (result.sign_in_exp) parts.push(`+${result.sign_in_exp}经验`);
+      if (result.sign_in_streak) parts.push(`连签${result.sign_in_streak}天`);
+      return { ok: true, message: parts.length ? parts.join(" ") : "签到完成" };
+    }
   }
-  return { ok: false, message: responseFailure(tools.toText(finalPayload?.msg) || state || "签到失败", finalPayload) };
+  const lastState = tools.toText(finalPayload?.result?.state);
+  return { ok: false, message: responseFailure(tools.toText(finalPayload?.msg) || lastState || "签到失败", finalPayload) };
 }
 
 async function executeSharePost(task, client, fetchSnapshotFn) {
@@ -449,6 +454,8 @@ async function runAccount(account, runtime) {
   const unsupported = new Set();
   const done = new Set();
   const failed = new Set();
+  // 本轮真正执行并推动到 finish 的任务，用于区分「新签」与「已签」。
+  const fresh = new Set();
   // 支持所有已实现的任务类型（每日任务 + time_limit 任务）
   const allTasks = snapshot.tasks.filter(
     (task) => isDailyTask(task) || TASK_HANDLERS[task.taskId],
@@ -478,6 +485,7 @@ async function runAccount(account, runtime) {
     const after = findTaskByKey(snapshot, key);
     if (result.ok && after && after.state === FINISH_STATE) {
       done.add(key);
+      fresh.add(key);
       const award = latestTask.awardText ? ` 奖励: ${latestTask.awardText}` : "";
       const extra = result.message ? ` (${result.message})` : "";
       account.log(`${after.title}: 已完成${award}${extra}`);
@@ -489,6 +497,15 @@ async function runAccount(account, runtime) {
 
   snapshot = await fetchCurrentSnapshot();
   account.log(`当前总H币: ${snapshot.coin || "未知"}`);
+  // 连签天数只用于推送展示，读取官方 /task/sign_v3/get_sign_state 接口，失败不影响任务结果。
+  let signStreak = "";
+  try {
+    const statePayload = await client.getJson(PATH_STATE);
+    const streak = statePayload?.result?.sign_in_streak;
+    signStreak = streak === undefined || streak === null ? "" : tools.toText(streak);
+  } catch (error) {
+    account.log(`连签天数读取失败: ${error.message}`);
+  }
   if (unsupported.size) account.log(`未支持任务: ${Array.from(unsupported).join(" | ")}`);
   const finalTasks = snapshot.tasks.filter((task) => isDailyTask(task) || TASK_HANDLERS[task.taskId]);
   done.clear();
@@ -504,6 +521,7 @@ async function runAccount(account, runtime) {
     title: task.title,
     taskType: task.taskType,
     state: task.state,
+    fresh: fresh.has(taskKey(task)),
     unsupported: unsupported.has(task.title || taskKey(task)),
     failed: failed.has(taskKey(task)),
   }));
@@ -514,6 +532,7 @@ async function runAccount(account, runtime) {
       heyboxId: account.heyboxId,
       nickname: snapshot.nickname || "",
       coin: snapshot.coin || "未知",
+      signStreak,
       tasks,
       ok,
       error: "",
@@ -542,6 +561,7 @@ async function run() {
         heyboxId: account.heyboxId,
         nickname: "",
         coin: "未知",
+        signStreak: "",
         tasks: [],
         ok: false,
         error: error.message,
