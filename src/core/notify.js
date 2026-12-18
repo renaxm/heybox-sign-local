@@ -1,9 +1,6 @@
-const crypto = require("crypto");
-const fs = require("fs");
-const path = require("path");
-const { URLSearchParams } = require("url");
-const HttpClient = require("./http");
-const tools = require("./tools");
+const { env, tools } = require("./notify-http");
+const channels = require("./notify-channels");
+const { qinglongNotify } = require("./notify-qinglong");
 
 const NOTIFY_TITLE = "小黑盒每日任务";
 const DIVIDER = "━━━━━━━━━━━━━━━━━━━━━━";
@@ -25,253 +22,42 @@ const ENV_KEYS = Object.freeze([
   "HEYBOX_QL_TOKEN",
 ]);
 
-const http = new HttpClient({ timeoutMs: 20000, retries: 0 });
-
-function env(name) {
-  return tools.toText(process.env[name]);
-}
-
 function hasAnyConfig() {
   return ENV_KEYS.some((key) => Boolean(env(key)));
 }
 
-function truncateUtf8(text, maxBytes) {
-  const buffer = Buffer.from(String(text || ""), "utf8");
-  if (buffer.length <= maxBytes) return String(text || "");
-  return buffer.subarray(0, maxBytes).toString("utf8").replace(/[\uD800-\uDBFF]$/, "") + "\n...(内容过长已截断)";
-}
-
-async function request(options) {
-  const response = await http.request(options);
-  return { statusCode: response.statusCode, payload: response.result };
-}
-
-async function postJson(url, payload, headers = {}) {
-  return request({
-    method: "POST",
-    url,
-    headers: { "Content-Type": "application/json", Accept: "application/json", ...headers },
-    body: JSON.stringify(payload),
-  });
-}
-
-async function postForm(url, payload, headers = {}) {
-  return request({
-    method: "POST",
-    url,
-    headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json", ...headers },
-    body: new URLSearchParams(payload).toString(),
-  });
-}
-
-async function putJson(url, payload, headers = {}) {
-  return request({
-    method: "PUT",
-    url,
-    headers: { "Content-Type": "application/json", Accept: "application/json", ...headers },
-    body: JSON.stringify(payload),
-  });
-}
-
-async function getJson(url, headers = {}) {
-  return request({ method: "GET", url, headers: { Accept: "application/json", ...headers } });
-}
-
-async function pushplusNotify(title, content) {
-  const token = env("HEYBOX_PUSHPLUS_TOKEN");
-  if (!token) return false;
-  const { payload } = await postJson("https://www.pushplus.plus/send", {
-    token,
-    title,
-    content: content.length > 18000 ? `${content.slice(0, 18000)}\n...(内容过长已截断)` : content,
-    template: "markdown",
-  });
-  if (payload?.code === 200) {
-    tools.log("📢 PushPlus 推送成功");
-    return true;
-  }
-  tools.log(`📢 PushPlus 推送失败: ${tools.toText(payload?.msg).slice(0, 80)}`);
-  return false;
-}
-
-async function barkNotify(title, content) {
-  const url = env("HEYBOX_BARK_URL").replace(/\/+$/, "");
-  if (!url) return false;
-  const { payload } = await postJson(url, { title, body: content, group: "小黑盒" });
-  if (payload?.code === 200) {
-    tools.log("📢 Bark 推送成功");
-    return true;
-  }
-  tools.log(`📢 Bark 推送失败: ${tools.toText(payload?.message).slice(0, 80)}`);
-  return false;
-}
-
-async function wxpusherNotify(title, content) {
-  const token = env("HEYBOX_WXPUSHER_APP_TOKEN");
-  const uids = env("HEYBOX_WXPUSHER_UID").split(/[,;，\s]+/).filter(Boolean);
-  if (!token || !uids.length) return false;
-  const { payload } = await postJson("https://wxpusher.zjiecode.com/api/send/message", {
-    appToken: token,
-    content,
-    summary: title.slice(0, 100),
-    contentType: 3,
-    uids,
-    verifyPayType: 0,
-  });
-  if (payload?.code === 1000) {
-    const delivered = (Array.isArray(payload.data) ? payload.data : []).filter((item) => item?.code === 1000);
-    if (delivered.length) {
-      tools.log(`📢 WxPusher 推送成功（${delivered.length}/${uids.length} 个接收人）`);
-      return true;
-    }
-    tools.log("📢 WxPusher 未送达：没有接收人返回成功状态");
-    return false;
-  }
-  tools.log(`📢 WxPusher 推送失败: ${tools.toText(payload?.msg).slice(0, 80)}`);
-  return false;
-}
-
-async function serverchanNotify(title, content) {
-  const key = env("HEYBOX_SERVERCHAN_SENDKEY");
-  if (!key) return false;
-  const match = key.match(/^sctp(\d+)t/);
-  const url = match
-    ? `https://${match[1]}.push.ft07.com/send/${key}.send`
-    : `https://sctapi.ftqq.com/${key}.send`;
-  const { payload } = await postForm(url, {
-    title: title.replace(/[\r\n]+/g, " ").trim(),
-    desp: content.length > 30000 ? `${content.slice(0, 30000)}\n...(内容过长已截断)` : content,
-  });
-  if (payload?.code === 0) {
-    tools.log("📢 Server酱 推送成功");
-    return true;
-  }
-  tools.log(`📢 Server酱 推送失败: ${tools.toText(payload?.message).slice(0, 80)}`);
-  return false;
-}
-
-async function wecomNotify(title, content) {
-  const raw = env("HEYBOX_WECOM_WEBHOOK");
-  if (!raw) return false;
-  const url = raw.startsWith("http")
-    ? raw
-    : `https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=${raw}`;
-  const { payload } = await postJson(url, {
-    msgtype: "markdown",
-    markdown: { content: truncateUtf8(content, 3800) },
-  });
-  if (payload?.errcode === 0) {
-    tools.log("📢 企业微信推送成功");
-    return true;
-  }
-  tools.log(`📢 企业微信推送失败: ${tools.toText(payload?.errmsg).slice(0, 80)}`);
-  return false;
-}
-
-async function dingtalkNotify(title, content) {
-  let url = env("HEYBOX_DINGTALK_WEBHOOK");
-  if (!url) return false;
-  const secret = env("HEYBOX_DINGTALK_SECRET");
-  if (secret) {
-    const timestamp = String(Date.now());
-    const sign = crypto.createHmac("sha256", secret).update(`${timestamp}\n${secret}`).digest("base64");
-    url += `${url.includes("?") ? "&" : "?"}timestamp=${timestamp}&sign=${encodeURIComponent(sign)}`;
-  }
-  const { payload } = await postJson(url, {
-    msgtype: "markdown",
-    markdown: { title, text: truncateUtf8(content, 18000) },
-  });
-  if (payload?.errcode === 0) {
-    tools.log("📢 钉钉推送成功");
-    return true;
-  }
-  tools.log(`📢 钉钉推送失败: ${tools.toText(payload?.errmsg).slice(0, 80)}`);
-  return false;
-}
-
-function qlBase() {
-  return (env("HEYBOX_QL_URL") || "http://127.0.0.1:5700").replace(/\/+$/, "");
-}
-
-async function qlOpenToken() {
-  const cid = env("HEYBOX_QL_CLIENT_ID");
-  const sec = env("HEYBOX_QL_CLIENT_SECRET");
-  if (!cid || !sec) return "";
-  const params = new URLSearchParams({ client_id: cid, client_secret: sec });
-  const { payload } = await getJson(`${qlBase()}/open/auth/token?${params}`);
-  return tools.toText(payload?.data?.token);
-}
-
-function qlLegacyToken() {
-  const explicit = env("HEYBOX_QL_TOKEN");
-  if (explicit) return explicit;
-  const qlDir = env("HEYBOX_QL_DIR") || "/ql";
-  for (const relative of ["config/auth.json", "data/config/auth.json"]) {
-    try {
-      const data = JSON.parse(fs.readFileSync(path.join(qlDir, relative), "utf8"));
-      if (data?.token) return tools.toText(data.token);
-    } catch {
-      // 非青龙环境或文件不存在时静默跳过。
-    }
-  }
-  return "";
-}
-
-async function qinglongNotify(title, content) {
-  const base = qlBase();
-  const payload = { title, content };
-  const openToken = await qlOpenToken();
-  if (openToken) {
-    const { statusCode, payload: result } = await putJson(
-      `${base}/open/system/notify`,
-      payload,
-      { Authorization: `Bearer ${openToken}` },
-    );
-    if (statusCode === 200 && ["200", "0"].includes(String(result?.code))) {
-      tools.log("📢 青龙通知推送成功（应用授权）");
-      return true;
-    }
-    tools.log(`📢 青龙通知（应用授权）失败: HTTP ${statusCode}`);
-  }
-
-  const token = qlLegacyToken();
-  if (!token) return false;
-  for (const endpoint of ["/api/system/notify", "/api/system/message"]) {
-    for (const useQuery of [false, true]) {
-      try {
-        const { statusCode, payload: result } = await postJson(
-          `${base}${endpoint}${useQuery ? `?token=${token}` : ""}`,
-          payload,
-          useQuery ? {} : { Authorization: `Bearer ${token}` },
-        );
-        if (statusCode === 200 && ["200", "0"].includes(String(result?.code))) {
-          tools.log("📢 青龙通知推送成功");
-          return true;
-        }
-      } catch {
-        // 旧版青龙路由与鉴权方式存在差异，逐个尝试。
-      }
-    }
-  }
-  tools.log("📢 青龙通知推送失败（检查面板通知渠道或应用授权权限）");
-  return false;
-}
-
+// md：渠道按 Markdown 渲染，需要保留转义符并补硬换行；text：渠道按纯文本渲染，需要还原转义符。
 const CHANNELS = [
-  ["PushPlus", pushplusNotify],
-  ["Bark", barkNotify],
-  ["WxPusher", wxpusherNotify],
-  ["Server酱", serverchanNotify],
-  ["企业微信", wecomNotify],
-  ["钉钉", dingtalkNotify],
-  ["青龙默认通知", qinglongNotify],
+  ["PushPlus", channels.pushplusNotify, "md"],
+  ["Bark", channels.barkNotify, "text"],
+  ["WxPusher", channels.wxpusherNotify, "md"],
+  ["Server酱", channels.serverchanNotify, "md"],
+  ["企业微信", channels.wecomNotify, "md"],
+  ["钉钉", channels.dingtalkNotify, "text"],
+  ["青龙默认通知", qinglongNotify, "text"],
 ];
 
-async function sendNotifyAll(title, content) {
+// Markdown 里单个 \n 只是软换行，行尾两个空格才是硬换行（<br>）。
+function mdHardBreaks(report) {
+  return String(report ?? "").replace(/[ \t]*\n/g, "  \n");
+}
+
+// 纯文本渠道不能带 Markdown 标题标记与 \/ \: \[ \- 这类转义反斜杠。
+function toPlainText(report) {
+  return String(report ?? "")
+    .replace(/\\(.)/g, "$1")
+    .split("\n")
+    .map((line) => line.replace(/^#{1,6}\s+/, ""))
+    .join("\n");
+}
+
+async function sendNotifyAll(title, report) {
+  const mdText = mdHardBreaks(report);
+  const plainText = toPlainText(report);
   const results = [];
-  for (const [name, channel] of CHANNELS) {
+  for (const [name, channel, mode] of CHANNELS) {
     try {
-      results.push(Boolean(await channel(title, content)));
+      results.push(Boolean(await channel(title, mode === "md" ? mdText : plainText)));
     } catch (error) {
       tools.log(`📢 ${name}异常: ${String(error?.message || error).slice(0, 120)}`);
       results.push(false);
@@ -360,6 +146,8 @@ module.exports = {
   md,
   formatBeijingTime,
   buildHeyboxReport,
+  mdHardBreaks,
+  toPlainText,
   sendNotifyAll,
   sendReport,
 };
