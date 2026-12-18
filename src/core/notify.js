@@ -94,8 +94,11 @@ function formatBeijingTime(input = Date.now()) {
 function classifyTask(task) {
   if (task?.unsupported) return { symbol: "⏭️", state: "skipped", detail: "暂不支持，已跳过" };
   if (task?.failed || task?.state !== "finish") return { symbol: "❌", state: "failed", detail: "未完成" };
-  if (task?.taskType === "sign") return { symbol: "📌", state: "done", detail: "今日已签" };
-  return { symbol: "✅", state: "done", detail: "已完成" };
+  // fresh=本轮实际执行并回查确认完成；否则是本轮开始前服务端已完成，两者不能混为一谈。
+  if (task?.fresh) {
+    return { symbol: "✅", state: "fresh", detail: task?.taskType === "sign" ? "本轮签到成功" : "本轮已完成" };
+  }
+  return { symbol: "📌", state: "done", detail: task?.taskType === "sign" ? "今日已签" : "今日已完成" };
 }
 
 function buildHeyboxReport(summaries = [], options = {}) {
@@ -110,32 +113,34 @@ function buildHeyboxReport(summaries = [], options = {}) {
     `### ${heading} · ${md(`${okAccounts}/${totalAccounts}`)} 账号正常`,
     DIVIDER,
   ];
-  const totals = { tasks: 0, done: 0, skipped: 0, failed: 0 };
+  const totals = { tasks: 0, fresh: 0, done: 0, skipped: 0, failed: 0 };
 
   accounts.forEach((summary, index) => {
     const tasks = Array.isArray(summary?.tasks) ? summary.tasks : [];
-    const stats = { done: 0, skipped: 0, failed: 0 };
+    const stats = { fresh: 0, done: 0, skipped: 0, failed: 0 };
     const taskLines = tasks.map((task, taskIndex) => {
       const classified = classifyTask(task);
       stats[classified.state] += 1;
       return `${classified.symbol} ${md(`[${taskIndex + 1}/${tasks.length}]`)} ` +
         `${md(task?.title || "未命名任务")} —— ${md(classified.detail)}`;
     });
+    const streak = tools.toText(summary?.signStreak);
 
     lines.push(`👤 账号${index + 1} （黑盒ID\\: ${md(summary?.heyboxId || "未知")}）`);
-    lines.push(`🔔任务 ${tasks.length} ｜ ✅ 完成 ${stats.done} ｜ ⏭️ 跳过 ${stats.skipped} ｜ ❌ 失败 ${stats.failed}`);
-    lines.push(`🎖️ 当前H币 ${md(summary?.coin || "未知")}`);
+    lines.push(`🔔任务 ${tasks.length} ｜ ✅ 新签 ${stats.fresh} ｜ 📌 已签 ${stats.done} ｜ ⏭️ 跳过 ${stats.skipped} ｜ ❌ 失败 ${stats.failed}`);
+    lines.push(`🎖️ 当前H币 ${md(summary?.coin || "未知")}${streak ? ` ｜ 🔥 连签 ${md(streak)} 天` : ""}`);
     if (summary?.error) lines.push(`❌ 账号执行异常 —— ${md(summary.error)}`);
     lines.push(...taskLines);
 
     totals.tasks += tasks.length;
+    totals.fresh += stats.fresh;
     totals.done += stats.done;
     totals.skipped += stats.skipped;
     totals.failed += stats.failed;
   });
 
   lines.push(DIVIDER);
-  lines.push(`📊 合计：任务 ${totals.tasks} · 完成 ${totals.done} · 跳过 ${totals.skipped} · 失败 ${totals.failed}`);
+  lines.push(`📊 合计：任务 ${totals.tasks} · 新签 ${totals.fresh} · 已签 ${totals.done} · 跳过 ${totals.skipped} · 失败 ${totals.failed}`);
   lines.push(`🕐 ${md(formatBeijingTime(options.now))}`);
   return lines.join("\n");
 }
