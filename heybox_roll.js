@@ -186,10 +186,9 @@ async function shareRollTask(account, webClient, appClient, awardId, task) {
   }, { retries: 0 });
   if (!isOkPayload(payload)) {
     account.log(`${task.task_name}: 分享请求失败 ${responseMessage(payload)}`);
-    return false;
+    return;
   }
 
-  let reportsSucceeded = true;
   try {
     await sendShareEvents(appClient, "roll_room_v2", {
       act_id: shareInfo.actId,
@@ -198,7 +197,6 @@ async function shareRollTask(account, webClient, appClient, awardId, task) {
     });
     account.log(`${task.task_name || "分享活动"}: 分享行为上报 ok`);
   } catch (error) {
-    reportsSucceeded = false;
     account.log(`${task.task_name}: 分享行为上报失败 ${error.message}`);
   }
 
@@ -213,10 +211,8 @@ async function shareRollTask(account, webClient, appClient, awardId, task) {
     }
     account.log(`${task.task_name || "分享活动"}: web_share上报 ok`);
   } catch (error) {
-    reportsSucceeded = false;
     account.log(`${task.task_name}: web_share上报失败 ${error.message}`);
   }
-  return reportsSucceeded;
 }
 
 async function executeShareTask(account, webClient, appClient, awardId, task) {
@@ -441,7 +437,7 @@ async function executeInjectJsTask(account, webClient, appClient, awardId, task)
   for (let index = 0; index < CONFIG.injectVerifyMaxTimes; index += 1) {
     const home = await fetchHome(webClient, awardId);
     latestHome = home;
-    const latest = getTasks(home).find((item) => String(item.task_id) === String(task.task_id));
+    const latest = getTasks(home).find((item) => getTaskIdentity(item) === getTaskIdentity(task));
     if (latest?.finished) return true;
     if (index < CONFIG.injectVerifyMaxTimes - 1) await tools.sleep(CONFIG.injectVerifyIntervalMs);
   }
@@ -484,13 +480,16 @@ async function executePreJoinTask(account, webClient, appClient, awardId, task) 
 async function runPreJoinTasks(account, webClient, appClient, awardId, home) {
   if (!CONFIG.autoPreTasks || home?.result?.joined) return home;
   let current = home;
-  for (const task of getPendingPreJoinTasks(current)) {
-    if (!getPendingPreJoinTasks(current).some((item) => getTaskIdentity(item) === getTaskIdentity(task))) continue;
+  const initial = getPendingPreJoinTasks(current);
+  let pendingIds = new Set(initial.map(getTaskIdentity));
+  for (const task of initial) {
+    if (!pendingIds.has(getTaskIdentity(task))) continue;
     await executePreJoinTask(account, webClient, appClient, awardId, task);
     await tools.sleep(1000);
     current = await fetchHome(webClient, awardId);
-    const latest = getTasks(current).find((item) => String(item.task_id) === String(task.task_id));
+    const latest = getTasks(current).find((item) => getTaskIdentity(item) === getTaskIdentity(task));
     if (latest?.finished && !FOLLOW_TASK_KEYS.has(task.task_key)) account.log(`${latest.task_name}: 已完成`);
+    pendingIds = new Set(getPendingPreJoinTasks(current).map(getTaskIdentity));
   }
   return current;
 }
@@ -527,26 +526,32 @@ async function runAward(account, webClient, appClient, award) {
   }
 
   if (CONFIG.autoFollow && home.result.joined) {
-    for (const task of getPendingRunnableTasks(home).filter((item) => FOLLOW_TASK_KEYS.has(item.task_key))) {
-      if (!getPendingRunnableTasks(home).some((item) => getTaskIdentity(item) === getTaskIdentity(task))) continue;
+    const initial = getPendingRunnableTasks(home);
+    let pendingIds = new Set(initial.map(getTaskIdentity));
+    for (const task of initial.filter((item) => FOLLOW_TASK_KEYS.has(item.task_key))) {
+      if (!pendingIds.has(getTaskIdentity(task))) continue;
       try {
         await executeFollowTask(account, webClient, awardId, task);
       } catch (error) {
         account.log(`${task.task_name}: 执行关注失败 ${error.message}`);
       }
       home = await fetchHome(webClient, awardId);
+      pendingIds = new Set(getPendingRunnableTasks(home).map(getTaskIdentity));
     }
   }
 
   if (CONFIG.autoShare && home.result.joined) {
-    for (const task of getPendingRunnableTasks(home).filter((item) => item.task_key === "share_act")) {
-      if (!getPendingRunnableTasks(home).some((item) => getTaskIdentity(item) === getTaskIdentity(task))) continue;
+    const initial = getPendingRunnableTasks(home);
+    let pendingIds = new Set(initial.map(getTaskIdentity));
+    for (const task of initial.filter((item) => item.task_key === "share_act")) {
+      if (!pendingIds.has(getTaskIdentity(task))) continue;
       try {
         await executeShareTask(account, webClient, appClient, awardId, task);
       } catch (error) {
         account.log(`${task.task_name || "分享活动"}: 执行分享失败 ${error.message}`);
       }
       home = await fetchHome(webClient, awardId);
+      pendingIds = new Set(getPendingRunnableTasks(home).map(getTaskIdentity));
     }
   }
 
