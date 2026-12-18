@@ -11,7 +11,6 @@ const {
   HeyboxAccount,
   HeyboxAppClient,
   OK_STATE,
-  PATH_DATA_REPORT,
   sendShareEvents,
   DEFAULT_POST_TITLE,
   DEFAULT_POST_CONTENT,
@@ -275,7 +274,7 @@ async function settleShareTask(task, fetchSnapshotFn, detail) {
   return { ok: false, message: responseFailure(`${task.title} 未完成`, snapshot.payload) };
 }
 
-async function executeSign(client) {
+async function executeSign(task, client) {
   const signResp = await client.getJson(PATH_SIGN);
   if (!isOkPayload(signResp)) {
     return { ok: false, message: responseFailure(tools.toText(signResp?.msg) || tools.toText(signResp?.status) || "签到失败", signResp) };
@@ -382,7 +381,7 @@ async function executeTimeLimitTask(task, client, fetchSnapshotFn) {
   return { ok: false, message: responseFailure(`发帖失败: ${resp?.msg || resp?.status || "响应无状态"}`, resp) };
 }
 
-async function executeGameReviewTask(task, client, fetchSnapshotFn, account) {
+async function executeGameReviewTask(task, client, fetchSnapshotFn) {
   const parsed = parseMaxjia(task.maxjia);
   const appId = tools.toText(parsed?.app_id);
 
@@ -420,12 +419,12 @@ const TASK_HANDLERS = {
   "24": executeGameReviewTask,
 };
 
-async function executeTask(task, client, fetchSnapshotFn, account) {
+async function executeTask(task, client, fetchSnapshotFn) {
   // 支持所有已实现的任务类型（不限于 isDailyTask）
-  const handler = isSignTask(task) ? (t, c) => executeSign(c) : TASK_HANDLERS[task.taskId];
+  const handler = isSignTask(task) ? executeSign : TASK_HANDLERS[task.taskId];
   if (!handler) return { ok: false, unsupported: true, message: `未支持任务 task_id=${task.taskId}` };
   try {
-    return await handler(task, client, fetchSnapshotFn, account);
+    return await handler(task, client, fetchSnapshotFn);
   } catch (error) {
     if (error.code === TASK_LIST_ERROR_CODE) throw error;
     return { ok: false, message: `${task.title} 请求异常 ${error.message}` };
@@ -452,7 +451,6 @@ async function runAccount(account, runtime) {
   account.log(`账号=${snapshot.nickname || account.heyboxId} 黑盒ID=${account.heyboxId} IMEI=${account.imei}`);
 
   const unsupported = new Set();
-  const done = new Set();
   const failed = new Set();
   // 本轮真正执行并推动到 finish 的任务，用于区分「新签」与「已签」。
   const fresh = new Set();
@@ -462,7 +460,6 @@ async function runAccount(account, runtime) {
   );
   for (const task of allTasks) {
     if (task.state === FINISH_STATE) {
-      done.add(taskKey(task));
       const award = task.awardText ? ` (${task.awardText})` : "";
       account.log(`${task.title}: 已完成${award}`);
     }
@@ -474,7 +471,7 @@ async function runAccount(account, runtime) {
     const latestTask = findTaskByKey(snapshot, key);
     if (!latestTask || latestTask.state !== WAITING_STATE) continue;
 
-    const result = await executeTask(latestTask, client, fetchCurrentSnapshot, account);
+    const result = await executeTask(latestTask, client, fetchCurrentSnapshot);
     if (result.unsupported) {
       unsupported.add(latestTask.title || key);
       if (TASK_HANDLERS[latestTask.taskId]) failed.add(key);
@@ -484,7 +481,6 @@ async function runAccount(account, runtime) {
     snapshot = result.snapshot || await fetchCurrentSnapshot();
     const after = findTaskByKey(snapshot, key);
     if (result.ok && after && after.state === FINISH_STATE) {
-      done.add(key);
       fresh.add(key);
       const award = latestTask.awardText ? ` 奖励: ${latestTask.awardText}` : "";
       const extra = result.message ? ` (${result.message})` : "";
@@ -508,13 +504,10 @@ async function runAccount(account, runtime) {
   }
   if (unsupported.size) account.log(`未支持任务: ${Array.from(unsupported).join(" | ")}`);
   const finalTasks = snapshot.tasks.filter((task) => isDailyTask(task) || TASK_HANDLERS[task.taskId]);
-  done.clear();
-  for (const task of finalTasks) {
-    if (task.state === FINISH_STATE && !failed.has(taskKey(task))) done.add(taskKey(task));
-  }
+  const doneCount = finalTasks.filter((task) => task.state === FINISH_STATE && !failed.has(taskKey(task))).length;
   const waiting = finalTasks.filter((task) => task.state !== FINISH_STATE);
   account.log(
-    `任务汇总: 完成${done.size}个${waiting.length ? `，未完成${waiting.length}个` : ""}${failed.size ? `，执行失败${failed.size}个` : ""}，当前H币=${snapshot.coin || "未知"}`,
+    `任务汇总: 完成${doneCount}个${waiting.length ? `，未完成${waiting.length}个` : ""}${failed.size ? `，执行失败${failed.size}个` : ""}，当前H币=${snapshot.coin || "未知"}`,
   );
   const ok = waiting.length === 0 && failed.size === 0;
   const tasks = finalTasks.map((task) => ({
@@ -527,10 +520,8 @@ async function runAccount(account, runtime) {
   }));
   return {
     ok,
-    doneCount: done.size,
     summary: {
       heyboxId: account.heyboxId,
-      nickname: snapshot.nickname || "",
       coin: snapshot.coin || "未知",
       signStreak,
       tasks,
@@ -559,7 +550,6 @@ async function run() {
       account.log(`任务执行失败: ${error.message}`);
       summaries.push({
         heyboxId: account.heyboxId,
-        nickname: "",
         coin: "未知",
         signStreak: "",
         tasks: [],
