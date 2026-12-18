@@ -50,4 +50,4 @@ async function getJson(url, headers = {}) {
   return request({ method: "GET", url, headers: { Accept: "application/json", ...headers } });
 }
 
-module.exports = { tools, env, truncateUtf8, request, postJson, postForm, putJson, getJson };
+module.exports = { tools, env, truncateUtf8, postJson, postForm, putJson, getJson };
