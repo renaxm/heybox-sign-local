@@ -26,7 +26,7 @@ function hasAnyConfig() {
   return ENV_KEYS.some((key) => Boolean(env(key)));
 }
 
-// md：渠道按 Markdown 渲染，需要保留转义符并补硬换行；text：渠道按纯文本渲染，需要还原转义符。
+// 报告统一为纯文本；只有 md 渠道在发送端临时转换，text 渠道直接发原文。
 const CHANNELS = [
   ["PushPlus", channels.pushplusNotify, "md"],
   ["Bark", channels.barkNotify, "text"],
@@ -38,21 +38,26 @@ const CHANNELS = [
 ];
 
 // Markdown 里单个 \n 只是软换行，行尾两个空格才是硬换行（<br>）。
-function mdHardBreaks(report) {
-  return String(report ?? "").replace(/[ \t]*\n/g, "  \n");
+// 只有 PushPlus / WxPusher / Server酱 / 企业微信这些按 Markdown 渲染的渠道才需要转义与硬换行，
+// 转换只发生在发送端，日志与纯文本渠道拿到的始终是不带反斜杠的干净文本。
+function toMarkdown(report) {
+  return String(report ?? "")
+    .split("\n")
+    .map((line, index) => `${index === 0 ? "### " : ""}${md(line)}`)
+    .join("  \n");
 }
 
-// 纯文本渠道不能带 Markdown 标题标记与 \/ \: \[ \- 这类转义反斜杠。
+// 兼容旧调用：把可能带 Markdown 转义的文本还原成纯文本（幂等，纯文本报告过一遍不变）。
 function toPlainText(report) {
   return String(report ?? "")
     .replace(/\\(.)/g, "$1")
     .split("\n")
-    .map((line) => line.replace(/^#{1,6}\s+/, ""))
+    .map((line) => line.replace(/^#{1,6}\s+/, "").replace(/[ \t]+$/, ""))
     .join("\n");
 }
 
 async function sendNotifyAll(title, report) {
-  const mdText = mdHardBreaks(report);
+  const mdText = toMarkdown(report);
   const plainText = toPlainText(report);
   const results = [];
   for (const [name, channel, mode] of CHANNELS) {
@@ -110,7 +115,7 @@ function buildHeyboxReport(summaries = [], options = {}) {
   const heading = normal ? "✅ 小黑盒每日任务完成" : "⚠️ 小黑盒每日任务存在异常";
 
   const lines = [
-    `### ${heading} · ${md(`${okAccounts}/${totalAccounts}`)} 账号正常`,
+    `${heading} · ${okAccounts}/${totalAccounts} 账号正常`,
     DIVIDER,
   ];
   const totals = { tasks: 0, fresh: 0, done: 0, skipped: 0, failed: 0 };
@@ -121,15 +126,15 @@ function buildHeyboxReport(summaries = [], options = {}) {
     const taskLines = tasks.map((task, taskIndex) => {
       const classified = classifyTask(task);
       stats[classified.state] += 1;
-      return `${classified.symbol} ${md(`[${taskIndex + 1}/${tasks.length}]`)} ` +
-        `${md(task?.title || "未命名任务")} —— ${md(classified.detail)}`;
+      return `${classified.symbol} [${taskIndex + 1}/${tasks.length}] ` +
+        `${task?.title || "未命名任务"} —— ${classified.detail}`;
     });
     const streak = tools.toText(summary?.signStreak);
 
-    lines.push(`👤 账号${index + 1} （黑盒ID\\: ${md(summary?.heyboxId || "未知")}）`);
+    lines.push(`👤 账号${index + 1} （黑盒ID: ${summary?.heyboxId || "未知"}）`);
     lines.push(`🔔任务 ${tasks.length} ｜ ✅ 新签 ${stats.fresh} ｜ 📌 已签 ${stats.done} ｜ ⏭️ 跳过 ${stats.skipped} ｜ ❌ 失败 ${stats.failed}`);
-    lines.push(`🎖️ 当前H币 ${md(summary?.coin || "未知")}${streak ? ` ｜ 🔥 连签 ${md(streak)} 天` : ""}`);
-    if (summary?.error) lines.push(`❌ 账号执行异常 —— ${md(summary.error)}`);
+    lines.push(`🎖️ 当前H币 ${summary?.coin || "未知"}${streak ? ` ｜ 🔥 连签 ${streak} 天` : ""}`);
+    if (summary?.error) lines.push(`❌ 账号执行异常 —— ${summary.error}`);
     lines.push(...taskLines);
 
     totals.tasks += tasks.length;
@@ -141,7 +146,7 @@ function buildHeyboxReport(summaries = [], options = {}) {
 
   lines.push(DIVIDER);
   lines.push(`📊 合计：任务 ${totals.tasks} · 新签 ${totals.fresh} · 已签 ${totals.done} · 跳过 ${totals.skipped} · 失败 ${totals.failed}`);
-  lines.push(`🕐 ${md(formatBeijingTime(options.now))}`);
+  lines.push(`🕐 ${formatBeijingTime(options.now)}`);
   return lines.join("\n");
 }
 
@@ -151,7 +156,7 @@ module.exports = {
   md,
   formatBeijingTime,
   buildHeyboxReport,
-  mdHardBreaks,
+  toMarkdown,
   toPlainText,
   sendNotifyAll,
   sendReport,
