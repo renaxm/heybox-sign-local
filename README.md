@@ -107,7 +107,7 @@ heybox_hkey_api=https://你的兼容签名服务/hkey
 | `HEYBOX_QL_TOKEN` | 青龙旧版面板 token |
 | `HEYBOX_NOTIFY` | 推送策略：`always`（默认）/ `fail`（仅异常时）/ `0`（关闭） |
 
-每日任务完成后推送以下 Markdown 版式：
+日志里打印的、以及 PushPlus / WxPusher / Server酱 / 企业微信这些 Markdown 渠道收到的版式如下（行尾补两个空格做 Markdown 硬换行，避免软换行被压成一行）：
 
 ```text
 ### ✅ 小黑盒每日任务完成 · 1\/1 账号正常
@@ -123,6 +123,8 @@ heybox_hkey_api=https://你的兼容签名服务/hkey
 📊 合计：任务 4 · 完成 4 · 跳过 0 · 失败 0
 🕐 2026\-12\-18 22\:30\:00
 ```
+
+钉钉、Bark、青龙默认通知按纯文本推送：去掉 `###` 标题标记与 `\/` `\:` `\[` `\-` 等转义反斜杠，`\n` 保留为真实回车。钉钉使用 `msgtype: text`（与 WorkBuddy-Daily 一致），因此版式不会挤成一行。
 
 ## 任务设置
 
