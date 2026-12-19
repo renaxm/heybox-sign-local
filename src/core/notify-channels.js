@@ -108,10 +108,6 @@ function quoteSign(sign) {
   return encodeURIComponent(sign).replace(/%2F/gi, "/");
 }
 
-function isSignIssue(payload) {
-  return payload?.errcode === 310000 || /签名|sign/i.test(tools.toText(payload?.errmsg));
-}
-
 // 与 WorkBuddy-Daily 的 requests.Session(); s.trust_env = False + verify=False 对齐：
 // 钉钉请求用原生 http/https 直连，显式指定 agent 绕开 global-agent / 环境代理注入，
 // URL 的 path+search 原样发出，不经 got 的规范化，避免中间层改写 timestamp/sign。
@@ -149,39 +145,30 @@ function dingtalkPost(url, body) {
 }
 
 async function dingtalkNotify(title, content) {
-  const webhook = env("HEYBOX_DINGTALK_WEBHOOK");
-  if (!webhook) return false;
+  let url = env("HEYBOX_DINGTALK_WEBHOOK");
+  if (!url) return false;
   const secret = env("HEYBOX_DINGTALK_SECRET");
+  if (secret) {
+    const timestamp = String(Date.now());
+    const sign = crypto.createHmac("sha256", secret).update(`${timestamp}\n${secret}`).digest("base64");
+    const base = stripSignParams(url);
+    url = `${base}${base.includes("?") ? "&" : "?"}timestamp=${timestamp}&sign=${quoteSign(sign)}`;
+  }
   // 与 WorkBuddy-Daily 一致走 text 消息：Markdown 消息会把单个 \n 当软换行压成一行，
   // 纯文本消息的 \n 才是真正的回车。关键词/加签校验不受影响。
-  const body = { msgtype: "text", text: { content: truncateUtf8(content, 18000) } };
-  let payload;
-  let timestamp = "";
-  let sign = "";
   try {
-    if (!secret) {
-      payload = await dingtalkPost(webhook, body);
-    } else {
-      timestamp = String(Date.now());
-      sign = crypto.createHmac("sha256", secret).update(`${timestamp}\n${secret}`).digest("base64");
-      const base = stripSignParams(webhook);
-      const join = base.includes("?") ? "&" : "?";
-      payload = await dingtalkPost(`${base}${join}timestamp=${timestamp}&sign=${quoteSign(sign)}`, body);
-      // 兜底：少数网关要求 "/" 也编码成 %2F，用同一时间戳与签名再试一次。
-      if (payload?.errcode !== 0 && isSignIssue(payload)) {
-        payload = await dingtalkPost(`${base}${join}timestamp=${timestamp}&sign=${encodeURIComponent(sign)}`, body);
-      }
+    const payload = await dingtalkPost(url, {
+      msgtype: "text",
+      text: { content: truncateUtf8(content, 18000) },
+    });
+    if (payload?.errcode === 0) {
+      tools.log("📢 钉钉推送成功");
+      return true;
     }
+    tools.log(`📢 钉钉推送失败: ${tools.toText(payload?.errmsg).slice(0, 80)}`);
   } catch (error) {
     tools.log(`📢 钉钉异常: ${String(error?.message || error).slice(0, 80)}`);
-    return false;
   }
-  if (payload?.errcode === 0) {
-    tools.log("📢 钉钉推送成功");
-    return true;
-  }
-  tools.log(`📢 钉钉推送失败: ${tools.toText(payload?.errmsg).slice(0, 80)}`);
-  if (secret) tools.log(`📢 钉钉加签诊断: secret长度=${secret.length}, timestamp=${timestamp}, sign=${sign}`);
   return false;
 }
 
