@@ -61,6 +61,7 @@ npm run heybox_sign
 ```bash
 task heybox_sign.js
 task heybox_claim.js
+task heybox_rush.js
 task heybox_roll.js
 ```
 
