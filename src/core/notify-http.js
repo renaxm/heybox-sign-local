@@ -16,8 +16,7 @@ function truncateUtf8(text, maxBytes) {
 
 async function request(options) {
   const response = await http.request(options);
-  // headers.date 是服务端标准时间，钉钉加签时钟校准要用，不能丢。
-  return { statusCode: response.statusCode, headers: response.headers, payload: response.result };
+  return { statusCode: response.statusCode, payload: response.result };
 }
 
 async function postJson(url, payload, headers = {}) {
